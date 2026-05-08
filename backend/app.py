@@ -2,7 +2,7 @@ from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 import sqlite3
 import os
-from datetime import datetime
+from datetime import datetime, timedelta
 import json
 
 app = Flask(__name__, static_folder=None)
@@ -214,41 +214,101 @@ def transactions():
         return jsonify({"success": True})
     
     else:
-        # 查询交易记录
-        query = 'SELECT t.*, c.name as category_name, a.name as account_name, m.name as member_name FROM transactions t LEFT JOIN categories c ON t.category_id = c.id LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN members m ON t.member_id = m.id ORDER BY t.date DESC LIMIT 100'
-        transactions = conn.execute(query).fetchall()
+        query = 'SELECT t.*, c.name as category_name, c.icon as category_icon, a.name as account_name, m.name as member_name FROM transactions t LEFT JOIN categories c ON t.category_id = c.id LEFT JOIN accounts a ON t.account_id = a.id LEFT JOIN members m ON t.member_id = m.id'
+        conditions = []
+        params = []
+
+        type_filter = request.args.get('type')
+        if type_filter:
+            conditions.append('t.type = ?')
+            params.append(type_filter)
+
+        start_date = request.args.get('start_date')
+        if start_date:
+            conditions.append('t.date >= ?')
+            params.append(start_date)
+
+        end_date = request.args.get('end_date')
+        if end_date:
+            conditions.append('t.date <= ?')
+            params.append(end_date)
+
+        account_id = request.args.get('account_id')
+        if account_id:
+            conditions.append('t.account_id = ?')
+            params.append(account_id)
+
+        category_id = request.args.get('category_id')
+        if category_id:
+            conditions.append('t.category_id = ?')
+            params.append(category_id)
+
+        if conditions:
+            query += ' WHERE ' + ' AND '.join(conditions)
+
+        query += ' ORDER BY t.date DESC LIMIT 100'
+        transactions = conn.execute(query, params).fetchall()
         conn.close()
         return jsonify([dict(t) for t in transactions])
 
 @app.route('/api/stats', methods=['GET'])
 def get_stats():
     conn = get_db()
-    
+    now = datetime.now()
+    this_month = now.strftime('%Y-%m')
+    last_month = (now.replace(day=1) - timedelta(days=1)).strftime('%Y-%m')
+    thirty_days_ago = (now - timedelta(days=30)).strftime('%Y-%m-%d')
+
     # 总收入
     income = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'income'").fetchone()
-    
+
     # 总支出
     expense = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'expense'").fetchone()
-    
+
     # 账户总额
-    accounts = conn.execute("SELECT SUM(balance) as total FROM accounts").fetchone()
-    
-    # 分类统计
+    total_accounts = conn.execute("SELECT SUM(balance) as total FROM accounts").fetchone()
+
+    # 分类统计（TOP10 支出）
     category_stats = conn.execute('''SELECT c.name, c.icon, SUM(t.amount) as total 
                                     FROM transactions t 
                                     JOIN categories c ON t.category_id = c.id 
                                     WHERE t.type = 'expense' 
                                     GROUP BY t.category_id 
                                     ORDER BY total DESC LIMIT 10''').fetchall()
-    
+
+    # 本月收支
+    this_month_income = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'income' AND strftime('%Y-%m', date) = ?", (this_month,)).fetchone()
+    this_month_expense = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'expense' AND strftime('%Y-%m', date) = ?", (this_month,)).fetchone()
+
+    # 上月收支（环比）
+    last_month_income = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'income' AND strftime('%Y-%m', date) = ?", (last_month,)).fetchone()
+    last_month_expense = conn.execute("SELECT COALESCE(SUM(amount), 0) as total FROM transactions WHERE type = 'expense' AND strftime('%Y-%m', date) = ?", (last_month,)).fetchone()
+
+    # 近30天逐日趋势
+    trend = conn.execute('''SELECT date, type, SUM(amount) as total 
+                           FROM transactions 
+                           WHERE date >= ? 
+                           GROUP BY date, type 
+                           ORDER BY date''', (thirty_days_ago,)).fetchall()
+
     conn.close()
-    
+
+    def calc_ratio(current, previous):
+        if previous and previous > 0:
+            return round((current - previous) / previous * 100, 1)
+        return 0
+
     return jsonify({
         "total_income": income['total'],
         "total_expense": expense['total'],
         "net_income": income['total'] - expense['total'],
-        "total_assets": accounts['total'],
-        "category_stats": [dict(c) for c in category_stats]
+        "total_assets": total_accounts['total'],
+        "category_stats": [dict(c) for c in category_stats],
+        "this_month_income": this_month_income['total'],
+        "this_month_expense": this_month_expense['total'],
+        "income_change": calc_ratio(this_month_income['total'], last_month_income['total']),
+        "expense_change": calc_ratio(this_month_expense['total'], last_month_expense['total']),
+        "trend": [dict(t) for t in trend]
     })
 
 @app.route('/')
