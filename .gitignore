@@ -17,3 +17,6 @@ dist/
 
 # Logs
 *.log
+
+# Flask runtime logs
+backend/flask_*.txt
