@@ -1,14 +1,15 @@
-from flask import Flask, jsonify, request
+from flask import Flask, jsonify, request, send_from_directory
 from flask_cors import CORS
 import sqlite3
 import os
 from datetime import datetime
 import json
 
-app = Flask(__name__)
+app = Flask(__name__, static_folder=None)
 CORS(app)
 
 DB_PATH = 'family_finance.db'
+FRONTEND_DIST = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'frontend', 'dist')
 
 def init_db():
     conn = sqlite3.connect(DB_PATH)
@@ -252,8 +253,22 @@ def get_stats():
 
 @app.route('/')
 def home():
-    return jsonify({"message": "家庭收支管理系统 API", "status": "running"})
+    return send_from_directory(FRONTEND_DIST, 'index.html')
+
+@app.route('/assets/<path:filename>')
+def serve_assets(filename):
+    return send_from_directory(os.path.join(FRONTEND_DIST, 'assets'), filename)
+
+@app.route('/favicon.svg')
+def serve_favicon():
+    return send_from_directory(FRONTEND_DIST, 'favicon.svg')
+
+@app.route('/<path:path>')
+def catch_all(path):
+    if path.startswith('api/'):
+        return jsonify({"error": "Not found"}), 404
+    return send_from_directory(FRONTEND_DIST, 'index.html')
 
 if __name__ == '__main__':
     init_db()
-    app.run(debug=True, port=5000)
+    app.run(debug=False, host='0.0.0.0', port=5000)
